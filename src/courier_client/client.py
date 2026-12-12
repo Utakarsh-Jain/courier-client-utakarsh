@@ -1,10 +1,8 @@
-"""
-Milestone: M6 - Status Codes to Exceptions
-Author: Utakarsh Jain
 
-Purpose:
-Provide a reusable FastShip client with authentication,
-shipment operations and centralized HTTP error handling.
+"""
+FastShip API client for courier operations.
+
+Name: Utakarsh Jain
 """
 
 import os
@@ -31,65 +29,52 @@ from .models import Shipment, ShipmentList, ShipmentRequest, Tracking
 
 
 class FastShipClient:
-    """Reusable authenticated client for the FastShip API."""
-
-    DEFAULT_BASE_URL = "https://api.fastship.example/v1"
-    DEFAULT_TIMEOUT = (3.05, 10)
-    USER_AGENT = "courier-client/0.1.0"
+    """Client for communicating with the FastShip courier API."""
 
     def __init__(
         self,
-        base_url: str = DEFAULT_BASE_URL,
         token: str | None = None,
-        timeout: tuple[float, float] = DEFAULT_TIMEOUT,
+        base_url: str = "https://api.fastship.example/v1",
+        timeout: int = 10,
     ) -> None:
-        """Initialize the client with authentication and configuration."""
+        """Initialize the API client with authentication and session settings."""
+
+        self.token = token or os.getenv("FASTSHIP_API_TOKEN")
+
+        if not self.token:
+            raise ValueError("FASTSHIP_API_TOKEN is not configured.")
 
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
 
-        # Read token from environment if it is not provided.
-        self.__token = token or os.getenv("FASTSHIP_TOKEN")
-
-        if not self.__token:
-            raise ValueError("FASTSHIP_TOKEN is required")
-
-        # Create one reusable HTTP session.
+        # Create a reusable HTTP session.
         self.session = requests.Session()
 
-        # Configure default headers for every request.
+        # Configure common headers for every request.
         self.session.headers.update(
             {
-                "Authorization": f"Bearer {self.__token}",
+                "Authorization": f"Bearer {self.token}",
                 "Accept": "application/json",
-                "User-Agent": self.USER_AGENT,
+                "Content-Type": "application/json",
+                "User-Agent": "courier-client/1.0",
             }
         )
 
-    @classmethod
-    def from_env(cls) -> "FastShipClient":
-        """Create a client using the FASTSHIP_TOKEN environment variable."""
-
-        return cls()
-
-    def get_masked_token(self) -> str:
-        """Return a masked version of the authentication token."""
-
-        return "********"
-
     def close(self) -> None:
         """Close the underlying HTTP session."""
-
         self.session.close()
 
     def __enter__(self) -> Self:
-        """Support usage with a context manager."""
-
+        """Support using the client as a context manager."""
         return self
 
-    def __exit__(self, *args: object) -> None:
+    def __exit__(
+        self,
+        exc_type: Any,
+        exc_value: Any,
+        traceback: Any,
+    ) -> None:
         """Close the session when leaving the context manager."""
-
         self.close()
 
     def _request(
@@ -102,31 +87,14 @@ class FastShipClient:
         json: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
     ) -> requests.Response:
-        """
-        Execute an HTTP request and convert failures into custom exceptions.
+        """Send an HTTP request and centrally handle API errors."""
 
-        Args:
-            method: HTTP method such as GET or POST.
-            endpoint: API endpoint relative to the base URL.
-            expected_status: Expected successful HTTP status.
-            params: Optional query parameters.
-            json: Optional JSON request body.
-            headers: Optional request headers.
+        url = f"{self.base_url}{endpoint}"
 
-        Returns:
-            requests.Response: Successful HTTP response.
-
-        Raises:
-            CourierError: If the API returns an unsuccessful response.
-            UpstreamTimeout: If the request times out.
-            UpstreamUnavailable: If the API cannot be reached.
-        """
-
-        # Execute the request using the reusable session.
         try:
             response = self.session.request(
                 method=method,
-                url=f"{self.base_url}{endpoint}",
+                url=url,
                 params=params,
                 json=json,
                 headers=headers,
@@ -134,22 +102,34 @@ class FastShipClient:
             )
 
         except requests.Timeout as exc:
-            raise UpstreamTimeout("FastShip API request timed out") from exc
+            raise UpstreamTimeout(
+                "The FastShip API request timed out."
+            ) from exc
 
         except requests.ConnectionError as exc:
-            raise UpstreamUnavailable("Unable to connect to FastShip API") from exc
+            raise UpstreamUnavailable(
+                "Unable to connect to the FastShip API."
+            ) from exc
 
         except requests.RequestException as exc:
-            raise UpstreamUnavailable("FastShip API request failed") from exc
+            raise UpstreamUnavailable(
+                f"An HTTP request error occurred: {exc}"
+            ) from exc
 
-        # Handle unsuccessful HTTP responses.
+        # Handle all unsuccessful HTTP responses centrally.
         if response.status_code >= 400:
             self._raise_api_error(response, endpoint)
 
-        # Validate the expected success status when provided.
-        if expected_status is not None and response.status_code != expected_status:
+        # Verify the expected success status when specified.
+        if (
+            expected_status is not None
+            and response.status_code != expected_status
+        ):
             raise CourierError(
-                f"Expected HTTP {expected_status}, " f"received {response.status_code}",
+                (
+                    f"Unexpected HTTP status: "
+                    f"{response.status_code}"
+                ),
                 response.status_code,
             )
 
@@ -160,35 +140,39 @@ class FastShipClient:
         response: requests.Response,
         endpoint: str,
     ) -> None:
-        """Convert an HTTP error response into a custom exception."""
-
-        # Safely read the API error body.
-        try:
-            data = response.json()
-        except ValueError:
-            data = {}
-
-        error_data = data.get("error", {}) if isinstance(data, dict) else {}
-
-        if not isinstance(error_data, dict):
-            error_data = {}
-
-        # Extract the server error message and code.
-        message = error_data.get(
-            "message",
-            response.text or "FastShip API request failed",
-        )
-        code = error_data.get("code")
-
-        if not isinstance(message, str):
-            message = "FastShip API request failed"
-
-        if not isinstance(code, str):
-            code = None
+        """Convert API error responses into custom exceptions."""
 
         status = response.status_code
+
+        # Start with a safe fallback in case the response is not JSON.
+        message = f"FastShip API returned HTTP {status}."
+        code: str | None = None
+        error_data: dict[str, Any] = {}
+
+        try:
+            response_data = response.json()
+
+            if isinstance(response_data, dict):
+                raw_error = response_data.get("error")
+
+                if isinstance(raw_error, dict):
+                    error_data = raw_error
+
+                    message = str(
+                        error_data.get("message", message)
+                    )
+
+                    raw_code = error_data.get("code")
+
+                    if raw_code is not None:
+                        code = str(raw_code)
+
+        except (ValueError, requests.exceptions.JSONDecodeError):
+            # Keep the fallback message if the error body is invalid JSON.
+            pass
+
         error: CourierError
-        # Map HTTP status codes to custom exceptions.
+
         if status == 400:
             error = BadRequest(message, status, code)
 
@@ -202,28 +186,41 @@ class FastShipClient:
 
         elif status == 409:
             if code == "ALREADY_PICKED_UP":
-                error = CancellationNotAllowed(message, status, code)
+                error = CancellationNotAllowed(
+                    message,
+                    status,
+                    code,
+                )
             else:
                 error = ConflictError(message, status, code)
 
         elif status == 422:
             raw_fields = error_data.get("fields", {})
 
-            if not isinstance(raw_fields, dict):
-                raw_fields = {}
+            field_errors = (
+                {
+                    str(key): str(value)
+                    for key, value in raw_fields.items()
+                }
+                if isinstance(raw_fields, dict)
+                else {}
+            )
 
-            field_errors = {str(key): str(value) for key, value in raw_fields.items()}
-
-            error = ValidationFailed(message, field_errors)
+            error = ValidationFailed(
+                message,
+                field_errors,
+            )
             error.code = code
 
         elif status == 429:
+            retry_after: float | None = None
             retry_header = response.headers.get("Retry-After")
 
-            try:
-                retry_after = float(retry_header) if retry_header is not None else None
-            except ValueError:
-                retry_after = None
+            if retry_header:
+                try:
+                    retry_after = float(retry_header)
+                except ValueError:
+                    retry_after = None
 
             error = RateLimited(message, retry_after)
             error.code = code
@@ -238,25 +235,18 @@ class FastShipClient:
 
     def create_shipment(
         self,
-        request: ShipmentRequest,
+        shipment_request: ShipmentRequest,
         idempotency_key: str,
     ) -> Shipment:
-        """
-        Create a shipment using the FastShip API.
+        """Create a shipment using the FastShip API."""
 
-        Args:
-            request: Shipment details required for booking.
-            idempotency_key: Unique key to prevent duplicate bookings.
+        # Convert the dataclass request into a dictionary.
+        payload = asdict(shipment_request)
 
-        Returns:
-            Shipment: Created shipment details.
-        """
-
-        # Convert the request dataclass into a dictionary.
-        payload = asdict(request)
-
-        # Convert Decimal into string for JSON serialization.
-        payload["cod_amount"] = str(request.cod_amount)
+        # Convert date objects into ISO-formatted strings.
+        for key, value in payload.items():
+            if isinstance(value, date):
+                payload[key] = value.isoformat()
 
         # Send the booking request through the central handler.
         response = self._request(
@@ -267,25 +257,16 @@ class FastShipClient:
             headers={"Idempotency-Key": idempotency_key},
         )
 
-        # Read the JSON response.
         data = response.json()
 
         return Shipment(
             awb=data["awb"],
             status=data["status"],
-            eta=date.fromisoformat(data["eta"]),
+            estimated_delivery=data["estimated_delivery"],
         )
 
     def track(self, awb: str) -> Tracking:
-        """
-        Retrieve tracking information for a shipment.
-
-        Args:
-            awb: Air Waybill number of the shipment.
-
-        Returns:
-            Tracking: Current shipment tracking details.
-        """
+        """Retrieve tracking information for a shipment."""
 
         # Send the tracking request through the central handler.
         response = self._request(
@@ -294,48 +275,31 @@ class FastShipClient:
             expected_status=200,
         )
 
-        # Read the JSON response.
         data = response.json()
-
-        # Get the latest tracking event.
-        events = data["events"]
-        last_event = events[-1]
-
-        # Combine the latest event's note and location.
-        event_description = f"{last_event['note']} at {last_event['location']}"
 
         return Tracking(
             awb=data["awb"],
             status=data["status"],
-            last_event=event_description,
+            current_location=data["current_location"],
+            estimated_delivery=data["estimated_delivery"],
+            events=data["events"],
         )
 
     def list_shipments(
         self,
         status: str | None = None,
         page: int = 1,
-        page_size: int = 10,
+        page_size: int = 20,
     ) -> ShipmentList:
-        """
-        Retrieve a paginated list of shipments.
+        """Retrieve a paginated list of shipments."""
 
-        Args:
-            status: Optional shipment status filter.
-            page: Page number to retrieve.
-            page_size: Number of shipments per page.
-
-        Returns:
-            ShipmentList: Paginated shipment information.
-        """
-
-        # Prepare query parameters.
+        # Prepare pagination and optional status query parameters.
         params: dict[str, str | int] = {
             "page": page,
             "page_size": page_size,
         }
 
-        # Add status only when a filter is provided.
-        if status is not None:
+        if status:
             params["status"] = status
 
         # Send the listing request through the central handler.
@@ -346,7 +310,6 @@ class FastShipClient:
             params=params,
         )
 
-        # Read the JSON response.
         data = response.json()
 
         # Convert each shipment dictionary into a Shipment object.
@@ -354,10 +317,12 @@ class FastShipClient:
             Shipment(
                 awb=item["awb"],
                 status=item["status"],
-                eta=date.fromisoformat(item["eta"]),
+                estimated_delivery=item["estimated_delivery"],
             )
             for item in data["shipments"]
         ]
+
+        # Return the paginated shipment list.
         return ShipmentList(
             shipments=shipments,
             page=data["page"],

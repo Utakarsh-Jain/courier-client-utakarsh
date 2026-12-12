@@ -5,6 +5,7 @@ Name: Utakarsh Jain
 """
 
 import os
+from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import date
 from types import TracebackType
@@ -306,3 +307,47 @@ class FastShipClient:
             page_size=data["page_size"],
             total=data["total"],
         )
+
+    def iter_shipments(
+        self,
+        status: str | None = None,
+        page_size: int = 100,
+    ) -> Iterator[Shipment]:
+        """Yield shipments one at a time across all available pages."""
+
+        page = 1
+
+        while True:
+            # Prepare query parameters for the current page.
+            params: dict[str, str | int] = {
+                "page": page,
+                "page_size": page_size,
+            }
+            
+            if status:
+                params["status"] = status
+
+            response = self._request(
+                "GET",
+                "/shipments",
+                expected_status=200,
+                params=params,
+            )
+
+            data = response.json()
+
+            # Yield each shipment without storing all pages in memory.
+            for item in data["items"]:
+                yield Shipment(
+                    awb=item["awb"],
+                    status=item["status"],
+                    eta=date.fromisoformat(item["estimated_delivery"]),
+                )
+
+            # Stop when the API indicates that there are no more pages.
+            next_page = data.get("next_page")
+
+            if next_page is None:
+                break
+
+            page = next_page

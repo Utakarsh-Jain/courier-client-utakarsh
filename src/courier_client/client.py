@@ -1,16 +1,20 @@
 """
-Milestone: M2 - Authenticated Session Client
+Milestone: M3 - Create a Shipment
 Author: Utakarsh Jain
 
 Purpose:
 Create a reusable FastShip client with authentication,
-default headers and timeout configuration.
+default headers, timeout configuration and shipment booking.
 """
 
 import os
+from dataclasses import asdict
+from datetime import date
 from typing import Self
 
 import requests
+
+from .models import Shipment, ShipmentRequest
 
 
 class FastShipClient:
@@ -74,3 +78,46 @@ class FastShipClient:
         """Close the session when leaving the context manager."""
 
         self.close()
+
+    def create_shipment(
+        self,
+        request: ShipmentRequest,
+        idempotency_key: str,
+    ) -> Shipment:
+        """
+        Create a shipment using the FastShip API.
+
+        Args:
+            request: Shipment details required for booking.
+            idempotency_key: Unique key to prevent duplicate bookings.
+
+        Returns:
+            Shipment: Created shipment details.
+        """
+
+        # Convert the request dataclass into a dictionary.
+        payload = asdict(request)
+
+        # Convert Decimal into string for JSON serialization.
+        payload["cod_amount"] = str(request.cod_amount)
+
+        # Send POST request with JSON payload and idempotency key.
+        response = self.session.post(
+            f"{self.base_url}/shipments",
+            json=payload,
+            headers={"Idempotency-Key": idempotency_key},
+            timeout=self.timeout,
+        )
+
+        # Raise an exception if the request fails.
+        response.raise_for_status()
+
+        # Read the JSON response.
+        data = response.json()
+
+        # Convert the response into a Shipment object.
+        return Shipment(
+            awb=data["awb"],
+            status=data["status"],
+            eta=date.fromisoformat(data["eta"]),
+        )

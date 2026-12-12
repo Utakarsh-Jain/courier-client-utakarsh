@@ -14,7 +14,8 @@ from typing import Self
 
 import requests
 
-from .models import Shipment, ShipmentRequest
+from .errors import ShipmentNotFound
+from .models import Shipment, ShipmentRequest, Tracking
 
 
 class FastShipClient:
@@ -111,7 +112,7 @@ class FastShipClient:
 
         # Raise an exception if the request fails.
         response.raise_for_status()
-                # Ensure the API returns the expected HTTP 201 status.
+        # Ensure the API returns the expected HTTP 201 status.
         if response.status_code != 201:
             raise requests.HTTPError(
                 f"Expected HTTP 201, received {response.status_code}",
@@ -126,4 +127,48 @@ class FastShipClient:
             awb=data["awb"],
             status=data["status"],
             eta=date.fromisoformat(data["eta"]),
+        )
+
+    def track(self, awb: str) -> Tracking:
+        """
+        Retrieve tracking information for a shipment.
+
+        Args:
+            awb: Air Waybill number of the shipment.
+
+        Returns:
+            Tracking: Current shipment tracking details.
+
+        Raises:
+            ShipmentNotFound: If the AWB does not exist.
+        """
+
+        # Send GET request to retrieve shipment tracking details.
+        response = self.session.get(
+            f"{self.base_url}/shipments/{awb}",
+            timeout=self.timeout,
+        )
+
+        # Convert HTTP 404 into a custom exception.
+        if response.status_code == 404:
+            raise ShipmentNotFound(awb)
+
+        # Raise an exception for other unsuccessful responses.
+        response.raise_for_status()
+
+        # Read the JSON response.
+        data = response.json()
+
+        # Get the latest tracking event.
+        events = data["events"]
+        last_event = events[-1]
+
+        # Combine the latest event's note and location.
+        event_description = f"{last_event['note']} at {last_event['location']}"
+
+        # Return the tracking details as a dataclass object.
+        return Tracking(
+            awb=data["awb"],
+            status=data["status"],
+            last_event=event_description,
         )

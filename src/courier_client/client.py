@@ -111,6 +111,12 @@ class FastShipClient:
 
         # Raise an exception if the request fails.
         response.raise_for_status()
+                # Ensure the API returns the expected HTTP 201 status.
+        if response.status_code != 201:
+            raise requests.HTTPError(
+                f"Expected HTTP 201, received {response.status_code}",
+                response=response,
+            )
 
         # Read the JSON response.
         data = response.json()

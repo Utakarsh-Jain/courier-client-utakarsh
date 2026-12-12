@@ -1,5 +1,5 @@
 """
-Milestone: M3 - Create a Shipment
+Milestone: M5 - List Shipments
 Author: Utakarsh Jain
 
 Purpose:
@@ -39,3 +39,13 @@ class Tracking:
     awb: str
     status: str
     last_event: str
+
+
+@dataclass
+class ShipmentList:
+    """Represent a paginated list of shipments."""
+
+    shipments: list[Shipment]
+    page: int
+    page_size: int
+    total: int

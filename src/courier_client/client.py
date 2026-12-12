@@ -15,7 +15,7 @@ from typing import Self
 import requests
 
 from .errors import ShipmentNotFound
-from .models import Shipment, ShipmentRequest, Tracking
+from .models import Shipment, ShipmentList, ShipmentRequest, Tracking
 
 
 class FastShipClient:
@@ -171,4 +171,63 @@ class FastShipClient:
             awb=data["awb"],
             status=data["status"],
             last_event=event_description,
+        )
+
+    def list_shipments(
+        self,
+        status: str | None = None,
+        page: int = 1,
+        page_size: int = 10,
+    ) -> ShipmentList:
+        """
+        Retrieve a paginated list of shipments.
+
+        Args:
+            status: Optional shipment status filter.
+            page: Page number to retrieve.
+            page_size: Number of shipments per page.
+
+        Returns:
+            ShipmentList: Paginated shipment information.
+        """
+
+        # Prepare query parameters.
+        params: dict[str, str | int] = {
+            "page": page,
+            "page_size": page_size,
+        }
+
+        # Add status only when a filter is provided.
+        if status is not None:
+            params["status"] = status
+
+        # Send GET request to retrieve shipments.
+        response = self.session.get(
+            f"{self.base_url}/shipments",
+            params=params,
+            timeout=self.timeout,
+        )
+
+        # Raise an exception if the request fails.
+        response.raise_for_status()
+
+        # Read the JSON response.
+        data = response.json()
+
+        # Convert each shipment dictionary into a Shipment object.
+        shipments = [
+            Shipment(
+                awb=item["awb"],
+                status=item["status"],
+                eta=date.fromisoformat(item["eta"]),
+            )
+            for item in data["shipments"]
+        ]
+
+        # Return the paginated shipment list.
+        return ShipmentList(
+            shipments=shipments,
+            page=data["page"],
+            page_size=data["page_size"],
+            total=data["total"],
         )

@@ -1,4 +1,3 @@
-
 """
 FastShip API client for courier operations.
 
@@ -8,6 +7,7 @@ Name: Utakarsh Jain
 import os
 from dataclasses import asdict
 from datetime import date
+from types import TracebackType
 from typing import Any, Self
 
 import requests
@@ -26,6 +26,7 @@ from .errors import (
     ValidationFailed,
 )
 from .models import Shipment, ShipmentList, ShipmentRequest, Tracking
+from .retry import request_with_retry
 
 
 class FastShipClient:
@@ -70,9 +71,9 @@ class FastShipClient:
 
     def __exit__(
         self,
-        exc_type: Any,
-        exc_value: Any,
-        traceback: Any,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
     ) -> None:
         """Close the session when leaving the context manager."""
         self.close()
@@ -87,49 +88,39 @@ class FastShipClient:
         json: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
     ) -> requests.Response:
-        """Send an HTTP request and centrally handle API errors."""
+        """Send an HTTP request with retries and centralized error handling."""
 
         url = f"{self.base_url}{endpoint}"
 
         try:
-            response = self.session.request(
+            # Execute the request using the M7 retry mechanism.
+            response = request_with_retry(
+                self.session.request,
                 method=method,
+                headers=headers,
                 url=url,
                 params=params,
                 json=json,
-                headers=headers,
                 timeout=self.timeout,
             )
 
         except requests.Timeout as exc:
-            raise UpstreamTimeout(
-                "The FastShip API request timed out."
-            ) from exc
+            raise UpstreamTimeout("The FastShip API request timed out.") from exc
 
         except requests.ConnectionError as exc:
-            raise UpstreamUnavailable(
-                "Unable to connect to the FastShip API."
-            ) from exc
+            raise UpstreamUnavailable("Unable to connect to the FastShip API.") from exc
 
         except requests.RequestException as exc:
-            raise UpstreamUnavailable(
-                f"An HTTP request error occurred: {exc}"
-            ) from exc
+            raise UpstreamUnavailable(f"An HTTP request error occurred: {exc}") from exc
 
-        # Handle all unsuccessful HTTP responses centrally.
+        # Handle unsuccessful HTTP responses centrally.
         if response.status_code >= 400:
             self._raise_api_error(response, endpoint)
 
         # Verify the expected success status when specified.
-        if (
-            expected_status is not None
-            and response.status_code != expected_status
-        ):
+        if expected_status is not None and response.status_code != expected_status:
             raise CourierError(
-                (
-                    f"Unexpected HTTP status: "
-                    f"{response.status_code}"
-                ),
+                f"Unexpected HTTP status: {response.status_code}",
                 response.status_code,
             )
 
@@ -157,17 +148,14 @@ class FastShipClient:
 
                 if isinstance(raw_error, dict):
                     error_data = raw_error
-
-                    message = str(
-                        error_data.get("message", message)
-                    )
+                    message = str(error_data.get("message", message))
 
                     raw_code = error_data.get("code")
 
                     if raw_code is not None:
                         code = str(raw_code)
 
-        except (ValueError, requests.exceptions.JSONDecodeError):
+        except ValueError:
             # Keep the fallback message if the error body is invalid JSON.
             pass
 
@@ -198,18 +186,12 @@ class FastShipClient:
             raw_fields = error_data.get("fields", {})
 
             field_errors = (
-                {
-                    str(key): str(value)
-                    for key, value in raw_fields.items()
-                }
+                {str(key): str(value) for key, value in raw_fields.items()}
                 if isinstance(raw_fields, dict)
                 else {}
             )
 
-            error = ValidationFailed(
-                message,
-                field_errors,
-            )
+            error = ValidationFailed(message, field_errors)
             error.code = code
 
         elif status == 429:
@@ -248,7 +230,7 @@ class FastShipClient:
             if isinstance(value, date):
                 payload[key] = value.isoformat()
 
-        # Send the booking request through the central handler.
+        # POST can be retried because an idempotency key is provided.
         response = self._request(
             "POST",
             "/shipments",
@@ -262,13 +244,12 @@ class FastShipClient:
         return Shipment(
             awb=data["awb"],
             status=data["status"],
-            estimated_delivery=data["estimated_delivery"],
+            eta=date.fromisoformat(data["estimated_delivery"]),
         )
 
     def track(self, awb: str) -> Tracking:
         """Retrieve tracking information for a shipment."""
 
-        # Send the tracking request through the central handler.
         response = self._request(
             "GET",
             f"/shipments/{awb}",
@@ -280,9 +261,7 @@ class FastShipClient:
         return Tracking(
             awb=data["awb"],
             status=data["status"],
-            current_location=data["current_location"],
-            estimated_delivery=data["estimated_delivery"],
-            events=data["events"],
+            last_event=data["last_event"],
         )
 
     def list_shipments(
@@ -302,7 +281,6 @@ class FastShipClient:
         if status:
             params["status"] = status
 
-        # Send the listing request through the central handler.
         response = self._request(
             "GET",
             "/shipments",
@@ -317,12 +295,11 @@ class FastShipClient:
             Shipment(
                 awb=item["awb"],
                 status=item["status"],
-                estimated_delivery=item["estimated_delivery"],
+                eta=date.fromisoformat(item["estimated_delivery"]),
             )
             for item in data["shipments"]
         ]
 
-        # Return the paginated shipment list.
         return ShipmentList(
             shipments=shipments,
             page=data["page"],

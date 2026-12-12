@@ -30,3 +30,12 @@ class Shipment:
     awb: str
     status: str
     eta: date
+
+
+@dataclass
+class Tracking:
+    """Represent the tracking details of a shipment."""
+
+    awb: str
+    status: str
+    last_event: str

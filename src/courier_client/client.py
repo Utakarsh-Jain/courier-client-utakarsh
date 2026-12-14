@@ -4,7 +4,10 @@ FastShip API client for courier operations.
 Name: Utakarsh Jain
 """
 
+import logging
 import os
+import time
+import uuid
 from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import date
@@ -28,6 +31,9 @@ from .errors import (
 )
 from .models import Shipment, ShipmentList, ShipmentRequest, Tracking
 from .retry import request_with_retry
+
+# Logger for FastShip API requests.
+logger = logging.getLogger(__name__)
 
 
 class FastShipClient:
@@ -89,21 +95,35 @@ class FastShipClient:
         json: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
     ) -> requests.Response:
-        """Send an HTTP request with retries and centralized error handling."""
+        """Send an HTTP request with retries, logging and error handling."""
 
         url = f"{self.base_url}{endpoint}"
 
+        # Generate a unique ID for this API request.
+        request_id = str(uuid.uuid4())
+
+        # Add request ID without exposing authentication or personal data.
+        request_headers = {"X-Request-ID": request_id}
+
+        if headers:
+            request_headers.update(headers)
+
+        # Measure the complete request duration, including retries.
+        start_time = time.perf_counter()
+        status_code: int | str = "ERROR"
+
         try:
-            # Execute the request using the M7 retry mechanism.
             response = request_with_retry(
                 self.session.request,
                 method=method,
-                headers=headers,
+                headers=request_headers,
                 url=url,
                 params=params,
                 json=json,
                 timeout=self.timeout,
             )
+
+            status_code = response.status_code
 
         except requests.Timeout as exc:
             raise UpstreamTimeout("The FastShip API request timed out.") from exc
@@ -113,6 +133,20 @@ class FastShipClient:
 
         except requests.RequestException as exc:
             raise UpstreamUnavailable(f"An HTTP request error occurred: {exc}") from exc
+
+        finally:
+            duration_ms = (time.perf_counter() - start_time) * 1000
+
+            # Never log tokens, phone numbers or request body contents.
+            logger.info(
+                "HTTP request method=%s path=%s status=%s "
+                "duration_ms=%.2f request_id=%s",
+                method.upper(),
+                endpoint,
+                status_code,
+                duration_ms,
+                request_id,
+            )
 
         # Handle unsuccessful HTTP responses centrally.
         if response.status_code >= 400:
@@ -323,7 +357,7 @@ class FastShipClient:
                 "page": page,
                 "page_size": page_size,
             }
-            
+
             if status:
                 params["status"] = status
 
@@ -351,3 +385,12 @@ class FastShipClient:
                 break
 
             page = next_page
+
+    def cancel_shipment(self, awb: str) -> None:
+        """Cancel a shipment using the FastShip API."""
+
+        self._request(
+            "DELETE",
+            f"/shipments/{awb}",
+            expected_status=204,
+        )
